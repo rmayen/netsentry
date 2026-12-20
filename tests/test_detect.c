@@ -1,0 +1,359 @@
+#include "detect.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+
+#define SEC USEC_PER_SEC
+#define START (INT64_C(1767225600) * SEC)
+
+static struct detectors start(size_t table_size)
+{
+    struct detect_config config = {
+        .scan_ports = 5,
+        .scan_window_us = 10 * SEC,
+        .flood_syns = 5,
+        .flood_window_us = 10 * SEC,
+        .cooldown_us = 60 * SEC,
+        .table_size = table_size,
+    };
+    struct detectors d;
+    if (!detectors_init(&d, &config))
+        abort();
+    return d;
+}
+
+static struct ip_addr ip(uint8_t last)
+{
+    return (struct ip_addr){.version = 4, .bytes = {192, 0, 2, last}};
+}
+
+static struct packet tcp(uint8_t src, uint16_t src_port, uint8_t dst,
+                         uint16_t dst_port, uint8_t flags)
+{
+    return (struct packet){
+        .has_ip = true,
+        .has_tcp = true,
+        .src = ip(src),
+        .dst = ip(dst),
+        .src_port = src_port,
+        .dst_port = dst_port,
+        .tcp_flags = flags,
+    };
+}
+
+static struct packet arp(uint8_t sender, uint8_t mac)
+{
+    return (struct packet){
+        .has_arp = true,
+        .arp_sender_ip = ip(sender),
+        .arp_sender_mac = {2, 0, 0, 0, 0, mac},
+    };
+}
+
+static bool probe(struct detectors *d, uint8_t src, uint16_t port,
+                  uint8_t flags, int64_t now, struct alert *alert)
+{
+    struct packet p = tcp(src, 40000, 100, port, flags);
+    return check_port_scan(d, &p, now, alert);
+}
+
+static void test_scan_at_threshold(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!probe(&d, 1, port, TCP_SYN, START, &a));
+    CHECK(probe(&d, 1, 5, TCP_SYN, START + 1, &a));
+    CHECK(a.type == ALERT_PORT_SCAN && a.count == 5);
+    CHECK(a.time_us == START + 1);
+    CHECK(a.address.bytes[3] == 1);
+    detectors_free(&d);
+}
+
+static void test_scan_counts_distinct_ports_per_source(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (int i = 0; i < 100; i++)
+        CHECK(!probe(&d, 1, 443, TCP_SYN, START + i, &a));
+    for (uint8_t src = 2; src < 12; src++)
+        CHECK(!probe(&d, src, src, TCP_SYN, START, &a));
+    detectors_free(&d);
+}
+
+static void test_scan_window(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    /* One port every 3 seconds puts at most 4 in any 10 second window. */
+    for (uint16_t i = 0; i < 50; i++)
+        CHECK(!probe(&d, 1, i, TCP_SYN, START + i * 3 * SEC, &a));
+
+    /* A port seen exactly 10 seconds ago still counts. */
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!probe(&d, 2, port, TCP_SYN, START, &a));
+    CHECK(probe(&d, 2, 5, TCP_SYN, START + 10 * SEC, &a));
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!probe(&d, 3, port, TCP_SYN, START, &a));
+    CHECK(!probe(&d, 3, 5, TCP_SYN, START + 10 * SEC + 1, &a));
+    detectors_free(&d);
+}
+
+static void test_scan_flags(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    const uint8_t ignored[] = {TCP_ACK, TCP_SYN | TCP_ACK, TCP_RST,
+                               TCP_FIN | TCP_ACK};
+    for (size_t i = 0; i < sizeof(ignored); i++)
+        for (uint16_t port = 0; port < 50; port++)
+            CHECK(!probe(&d, 1, port, ignored[i], START, &a));
+
+    /* NULL, FIN and Xmas (FIN, PSH, URG) scans count like SYN scans. */
+    const uint8_t counted[] = {0, TCP_FIN, 0x29};
+    for (size_t i = 0; i < sizeof(counted); i++) {
+        uint8_t src = (uint8_t)(10 + i);
+        for (uint16_t port = 1; port <= 4; port++)
+            CHECK(!probe(&d, src, port, counted[i], START, &a));
+        CHECK(probe(&d, src, 5, counted[i], START, &a));
+    }
+    detectors_free(&d);
+}
+
+static void test_scan_cooldown(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    int alerts = 0;
+    for (uint16_t port = 0; port < 1000; port++)
+        alerts += probe(&d, 1, port, TCP_SYN, START, &a);
+    CHECK(alerts == 1);
+    for (uint16_t port = 0; port < 5; port++)
+        alerts += probe(&d, 1, port, TCP_SYN, START + 60 * SEC, &a);
+    CHECK(alerts == 2);
+    detectors_free(&d);
+}
+
+static void test_scan_clock_going_backwards(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!probe(&d, 1, port, TCP_SYN, START - port, &a));
+    CHECK(probe(&d, 1, 5, TCP_SYN, START - 5, &a));
+
+    /* One packet from the far future must not silence the source for good. */
+    for (uint16_t port = 1; port <= 5; port++)
+        probe(&d, 2, port, TCP_SYN, START * 100, &a);
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!probe(&d, 2, port, TCP_SYN, START, &a));
+    CHECK(probe(&d, 2, 5, TCP_SYN, START, &a));
+    detectors_free(&d);
+}
+
+static void test_scan_full_table(void)
+{
+    struct detectors d = start(2);
+    struct alert a;
+    /* Three sources take turns in a table of two, so each one is forgotten
+     * before it comes back. That is a miss, and it has to be counted. */
+    for (uint16_t port = 1; port <= 20; port++)
+        for (uint8_t src = 1; src <= 3; src++)
+            CHECK(!probe(&d, src, port, TCP_SYN, START, &a));
+    CHECK(detectors_evictions(&d) == 58);
+    CHECK(table_count(d.scan_sources) == 2);
+    detectors_free(&d);
+}
+
+static bool syn(struct detectors *d, uint8_t client, uint16_t port, int64_t now,
+                struct alert *alert)
+{
+    struct packet p = tcp(client, port, 100, 80, TCP_SYN);
+    return check_syn_flood(d, &p, now, alert);
+}
+
+static void syn_ack(struct detectors *d, uint8_t client, uint16_t port,
+                    uint32_t seq, int64_t now)
+{
+    struct alert a;
+    struct packet p = tcp(100, 80, client, port, TCP_SYN | TCP_ACK);
+    p.tcp_seq = seq;
+    CHECK(!check_syn_flood(d, &p, now, &a));
+}
+
+static void ack(struct detectors *d, uint8_t client, uint16_t port,
+                uint32_t number, int64_t now)
+{
+    struct alert a;
+    struct packet p = tcp(client, port, 100, 80, TCP_ACK);
+    p.tcp_ack = number;
+    CHECK(!check_syn_flood(d, &p, now, &a));
+}
+
+static void test_flood_at_threshold(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint8_t client = 1; client <= 4; client++)
+        CHECK(!syn(&d, client, 5000, START, &a));
+    CHECK(syn(&d, 5, 5000, START, &a));
+    CHECK(a.type == ALERT_SYN_FLOOD && a.count == 5 && a.port == 80);
+    CHECK(a.address.bytes[3] == 100);
+
+    int alerts = 0;
+    for (uint16_t port = 0; port < 1000; port++)
+        alerts += syn(&d, 6, port, START + SEC, &a);
+    CHECK(alerts == 0); /* cooldown */
+    detectors_free(&d);
+}
+
+static void test_flood_ignores_completed_handshakes(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 500; port++) {
+        CHECK(!syn(&d, 1, port, START, &a));
+        syn_ack(&d, 1, port, UINT32_MAX, START); /* wraps around to 0 */
+        ack(&d, 1, port, 0, START);
+    }
+    detectors_free(&d);
+}
+
+static void test_flood_is_not_hidden_by_false_acks(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 4; port++) {
+        CHECK(!syn(&d, 1, port, START, &a));
+        ack(&d, 1, port, 1, START); /* the server has not answered */
+        syn_ack(&d, 1, port, 7000, START);
+        ack(&d, 1, port, 7000, START); /* 7001 would be right */
+    }
+    CHECK(syn(&d, 1, 5, START, &a));
+    detectors_free(&d);
+}
+
+static void test_flood_repeats_and_window(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    /* A client that sends the same SYN again is still one attempt. */
+    for (int i = 0; i < 50; i++)
+        CHECK(!syn(&d, 1, 5000, START + i, &a));
+
+    for (uint16_t i = 0; i < 50; i++)
+        CHECK(!syn(&d, 2, i, START + (100 + i * 3) * SEC, &a));
+    detectors_free(&d);
+}
+
+static void test_flood_counts_each_target_port(void)
+{
+    struct detectors d = start(64);
+    struct alert a;
+    for (uint16_t port = 1; port <= 50; port++) {
+        struct packet p = tcp(1, 40000, 100, port, TCP_SYN);
+        CHECK(!check_syn_flood(&d, &p, START, &a));
+    }
+    detectors_free(&d);
+}
+
+static void test_flood_full_table(void)
+{
+    struct detectors d = start(2);
+    struct alert a;
+    for (uint16_t port = 1; port <= 5; port++) {
+        struct packet p = tcp(1, 40000, 100, port, TCP_SYN);
+        CHECK(!check_syn_flood(&d, &p, START, &a));
+    }
+    CHECK(detectors_evictions(&d) == 3);
+    detectors_free(&d);
+}
+
+static bool see_arp(struct detectors *d, uint8_t sender, uint8_t mac,
+                    int64_t now, struct alert *alert)
+{
+    struct packet p = arp(sender, mac);
+    return check_arp_spoof(d, &p, now, alert);
+}
+
+static void test_arp_change(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    CHECK(!see_arp(&d, 1, 0x01, START, &a));
+    CHECK(!see_arp(&d, 1, 0x01, START, &a));
+    CHECK(!see_arp(&d, 2, 0x02, START, &a));
+    CHECK(see_arp(&d, 1, 0x66, START + 5, &a));
+    CHECK(a.type == ALERT_ARP_SPOOF && a.time_us == START + 5);
+    CHECK(a.address.bytes[3] == 1);
+    CHECK(a.old_mac[5] == 0x01 && a.new_mac[5] == 0x66);
+
+    /* The two hosts keep answering in turn: one alert per cooldown. */
+    CHECK(!see_arp(&d, 1, 0x01, START + 10, &a));
+    CHECK(!see_arp(&d, 1, 0x66, START + 20, &a));
+    CHECK(see_arp(&d, 1, 0x01, START + 61 * SEC, &a));
+    detectors_free(&d);
+}
+
+static void test_arp_full_table(void)
+{
+    struct detectors d = start(2);
+    struct alert a;
+    CHECK(!see_arp(&d, 1, 0x01, START, &a));
+    CHECK(!see_arp(&d, 2, 0x02, START, &a));
+    CHECK(!see_arp(&d, 3, 0x03, START, &a));
+    /* The first binding is gone, so this change cannot be noticed. */
+    CHECK(!see_arp(&d, 1, 0x66, START, &a));
+    CHECK(detectors_evictions(&d) == 2);
+    detectors_free(&d);
+}
+
+static void test_arp_probe_is_ignored(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint8_t mac = 1; mac < 10; mac++) {
+        struct packet p = arp(0, mac);
+        memset(p.arp_sender_ip.bytes, 0, 4);
+        CHECK(!check_arp_spoof(&d, &p, START, &a));
+    }
+    detectors_free(&d);
+}
+
+static void test_other_packets_are_ignored(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    struct packet p = {0};
+    CHECK(!check_port_scan(&d, &p, START, &a));
+    CHECK(!check_syn_flood(&d, &p, START, &a));
+    CHECK(!check_arp_spoof(&d, &p, START, &a));
+    CHECK(table_count(d.scan_sources) == 0);
+    CHECK(table_count(d.flood_targets) == 0);
+    CHECK(table_count(d.arp_bindings) == 0);
+    detectors_free(&d);
+}
+
+int main(void)
+{
+    test_scan_at_threshold();
+    test_scan_counts_distinct_ports_per_source();
+    test_scan_window();
+    test_scan_flags();
+    test_scan_cooldown();
+    test_scan_clock_going_backwards();
+    test_scan_full_table();
+    test_flood_at_threshold();
+    test_flood_ignores_completed_handshakes();
+    test_flood_is_not_hidden_by_false_acks();
+    test_flood_repeats_and_window();
+    test_flood_counts_each_target_port();
+    test_flood_full_table();
+    test_arp_change();
+    test_arp_full_table();
+    test_arp_probe_is_ignored();
+    test_other_packets_are_ignored();
+    return check_result();
+}

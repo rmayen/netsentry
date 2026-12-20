@@ -50,6 +50,7 @@ add_unit_test(test_packet)
 add_unit_test(test_dns)
 add_unit_test(test_table)
 add_unit_test(test_detect)
+add_unit_test(test_output)
 add_unit_test(test_mutation fuzz/fuzz_packet.c)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

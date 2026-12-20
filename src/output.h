@@ -20,6 +20,12 @@ struct summary {
     uint64_t unsupported;
     uint64_t alerts;
     uint64_t evictions;
+
+    /* Packets libpcap lost because we read too slowly. Only a live capture can
+     * tell, and not on every system. */
+    bool live;
+    bool dropped_known;
+    uint64_t dropped;
 };
 
 void print_alert(FILE *out, bool json, const struct alert *alert);

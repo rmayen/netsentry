@@ -107,6 +107,16 @@ static void process_packet(const struct options *options,
         report(options, summary, &alert);
 }
 
+static void count_dropped(pcap_t *capture, struct summary *summary)
+{
+    struct pcap_stat stats;
+    summary->live = true;
+    if (pcap_stats(capture, &stats) == 0) {
+        summary->dropped_known = true;
+        summary->dropped = stats.ps_drop;
+    }
+}
+
 /* Returns status, or EXIT_CAPTURE if some output was lost. */
 static int finish_output(int status)
 {
@@ -134,6 +144,8 @@ static int run(pcap_t *capture, const struct options *options,
             break; /* nobody can see the alerts, so do not keep capturing */
     }
 
+    if (options->interface != NULL)
+        count_dropped(capture, &summary);
     summary.evictions = detectors_evictions(detectors);
     print_summary(stdout, options->json, &summary);
 

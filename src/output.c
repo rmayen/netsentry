@@ -144,17 +144,24 @@ void print_dns_query(FILE *out, bool json, const struct packet *packet,
 
 void print_summary(FILE *out, bool json, const struct summary *s)
 {
+    char dropped[32];
+    if (s->dropped_known)
+        snprintf(dropped, sizeof(dropped), "%" PRIu64, s->dropped);
+    else
+        snprintf(dropped, sizeof(dropped), "%s", json ? "null" : "unknown");
+
     if (json) {
         fprintf(out,
                 "{\"type\":\"summary\",\"packets\":%" PRIu64
                 ",\"tcp\":%" PRIu64 ",\"udp\":%" PRIu64 ",\"arp\":%" PRIu64
                 ",\"dns_queries\":%" PRIu64 ",\"fragments\":%" PRIu64
                 ",\"truncated\":%" PRIu64 ",\"malformed\":%" PRIu64
-                ",\"unsupported\":%" PRIu64 ",\"alerts\":%" PRIu64
+                ",\"unsupported\":%" PRIu64
+                ",\"dropped\":%s,\"alerts\":%" PRIu64
                 ",\"evictions\":%" PRIu64 "}\n",
                 s->packets, s->tcp, s->udp, s->arp, s->dns_queries,
                 s->fragments, s->truncated, s->malformed, s->unsupported,
-                s->alerts, s->evictions);
+                dropped, s->alerts, s->evictions);
         return;
     }
 
@@ -167,6 +174,8 @@ void print_summary(FILE *out, bool json, const struct summary *s)
             "not decoded: truncated %" PRIu64 ", malformed %" PRIu64
             ", unsupported %" PRIu64 "\n",
             s->truncated, s->malformed, s->unsupported);
+    if (s->live)
+        fprintf(out, "dropped by libpcap: %s\n", dropped);
     fprintf(out, "alerts: %" PRIu64 "\n", s->alerts);
     if (s->evictions > 0)
         fprintf(out,

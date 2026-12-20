@@ -181,6 +181,15 @@ static void test_fragments(void)
           PARSE_OK);
     CHECK(p.has_ip && p.is_fragment && !p.has_tcp);
 
+    /* Every bit of the 13-bit offset counts. */
+    for (int bit = 0; bit < 13; bit++) {
+        size_t at = bit < 8 ? IP_AT + 7 : IP_AT + 6;
+        uint8_t value = (uint8_t)(1 << (bit % 8));
+        CHECK(parse_with(frame_tcp4, sizeof(frame_tcp4), at, value, &p) ==
+              PARSE_OK);
+        CHECK(p.is_fragment && !p.has_tcp);
+    }
+
     /* A first fragment has the header. Its data offset may point past it. */
     uint8_t first[sizeof(frame_tcp4)];
     memcpy(first, frame_tcp4, sizeof(first));
@@ -207,9 +216,14 @@ static void test_ipv6_limits(void)
 
     CHECK(parse_with(frame_tcp6, len, IP_AT, 0x40, &p) == PARSE_MALFORMED);
     CHECK(parse_with(frame_tcp6, len, IP_AT + 5, 19, &p) == PARSE_MALFORMED);
-    /* A fragment extension header, then ICMPv6. */
-    CHECK(parse_with(frame_tcp6, len, IP_AT + 6, 44, &p) == PARSE_UNSUPPORTED);
-    CHECK(p.has_ip && !p.has_tcp);
+    /* Hop-by-hop, routing, fragment, authentication, destination options. */
+    const uint8_t extensions[] = {0, 43, 44, 51, 60};
+    for (size_t i = 0; i < sizeof(extensions); i++) {
+        CHECK(parse_with(frame_tcp6, len, IP_AT + 6, extensions[i], &p) ==
+              PARSE_UNSUPPORTED);
+        CHECK(p.has_ip && !p.has_tcp);
+    }
+    /* ICMPv6 */
     CHECK(parse_with(frame_tcp6, len, IP_AT + 6, 58, &p) == PARSE_OK);
     CHECK(p.has_ip && !p.has_tcp);
 }

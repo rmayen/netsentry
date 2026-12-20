@@ -406,6 +406,61 @@ static void test_flood_repeats_and_window(void)
     detectors_free(&d);
 }
 
+static void test_flood_window_edge(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!syn(&d, 1, port, START, &a));
+    CHECK(syn(&d, 1, 5, START + 10 * SEC, &a));
+    detectors_free(&d);
+
+    d = start(16);
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!syn(&d, 1, port, START, &a));
+    CHECK(!syn(&d, 1, 5, START + 10 * SEC + 1, &a));
+    detectors_free(&d);
+}
+
+static void test_flood_clock_going_backwards(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!syn(&d, 1, port, START - port, &a));
+    CHECK(syn(&d, 1, 5, START - 5, &a));
+    /* Far outside the window and the cooldown, in the past. */
+    for (uint16_t port = 1; port <= 4; port++)
+        CHECK(!syn(&d, 1, port, START - 100 * SEC, &a));
+    CHECK(!syn(&d, 1, 5, START - 200 * SEC, &a));
+    detectors_free(&d);
+}
+
+/* The last byte of an IPv6 address and both bytes of a port must tell two keys
+ * apart. Each half stays below the threshold. */
+static void test_keys_use_the_whole_address_and_port(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t i = 0; i < 8; i++) {
+        struct packet p = tcp(1, i, 100, i % 2 == 0 ? 80 : 80 + 256, TCP_SYN);
+        CHECK(!check_syn_flood(&d, &p, START, &a));
+    }
+    for (uint16_t i = 0; i < 8; i++) {
+        struct packet p = tcp(1, i, 100, i, TCP_SYN);
+        p.src = (struct ip_addr){.version = 6, .bytes = {0x20, 1, 0x0D, 0xB8}};
+        p.src.bytes[15] = (uint8_t)(i % 2);
+        p.dst = p.src;
+        p.dst.bytes[14] = 1;
+        CHECK(!check_port_scan(&d, &p, START, &a));
+        p.dst_port = 80;
+        CHECK(!check_syn_flood(&d, &p, START, &a));
+    }
+    CHECK(table_count(d.scan_sources) == 2);
+    CHECK(table_count(d.flood_targets) == 4);
+    detectors_free(&d);
+}
+
 static void test_flood_counts_each_target_port(void)
 {
     struct detectors d = start(64);
@@ -524,6 +579,19 @@ static void test_arp_probe_is_ignored(void)
     detectors_free(&d);
 }
 
+static void test_packet_time(void)
+{
+    CHECK(packet_time(5, 7) == 5000007);
+    CHECK(packet_time(5, 999999) == 5999999);
+    CHECK(packet_time(5, 1000000) == 5000000);
+    CHECK(packet_time(5, -1) == 5000000);
+    CHECK(packet_time(-1, 0) == 0);
+    int64_t last = INT64_C(253402300799) * SEC;
+    CHECK(packet_time(INT64_C(253402300799), 0) == last);
+    CHECK(packet_time(INT64_MAX, 0) == last);
+    CHECK(packet_time(INT64_MIN, INT64_MIN) == 0);
+}
+
 static void test_other_packets_are_ignored(void)
 {
     struct detectors d = start(16);
@@ -557,6 +625,9 @@ int main(void)
     test_flood_ignores_reset_handshakes();
     test_flood_is_not_hidden_by_false_resets();
     test_flood_repeats_and_window();
+    test_flood_window_edge();
+    test_flood_clock_going_backwards();
+    test_keys_use_the_whole_address_and_port();
     test_flood_counts_each_target_port();
     test_flood_full_table();
     test_arp_change();
@@ -565,6 +636,7 @@ int main(void)
     test_arp_alerts_are_limited();
     test_arp_full_table();
     test_arp_probe_is_ignored();
+    test_packet_time();
     test_other_packets_are_ignored();
     return check_result();
 }

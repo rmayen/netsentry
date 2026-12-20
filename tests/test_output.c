@@ -47,8 +47,55 @@ static void test_dropped_packets(void)
     CHECK(summary_contains(&known, true, ",\"dropped\":7,"));
 }
 
+static bool alert_is(const struct alert *alert, bool json, const char *expected)
+{
+    char text[1024];
+    FILE *file = open_temporary();
+    print_alert(file, json, alert);
+    read_back(file, text, sizeof(text));
+    return strcmp(text, expected) == 0;
+}
+
+static const struct ip_addr address = {.version = 4, .bytes = {192, 0, 2, 1}};
+
+static void test_alert_text(void)
+{
+    struct alert scan = {.type = ALERT_PORT_SCAN,
+                         .address = address,
+                         .count = 20,
+                         .window_us = 10 * USEC_PER_SEC};
+    CHECK(alert_is(&scan, false,
+                   "1970-01-01T00:00:00.000000Z ALERT port_scan "
+                   "source=192.0.2.1 probed 20 ports within 10s\n"));
+
+    struct alert flood = {.type = ALERT_SYN_FLOOD,
+                          .time_us = packet_time(INT64_MAX, 999999),
+                          .address = address,
+                          .port = 65535,
+                          .count = 100,
+                          .window_us = 10 * USEC_PER_SEC};
+    CHECK(alert_is(&flood, false,
+                   "9999-12-31T23:59:59.999999Z ALERT syn_flood "
+                   "target=192.0.2.1 port=65535 has 100 unfinished handshakes "
+                   "within 10s\n"));
+}
+
+static void test_dns_text(void)
+{
+    struct packet packet = {.src = address,
+                            .dns = {.name = "example.com", .type = 28}};
+    char text[1024];
+    FILE *file = open_temporary();
+    print_dns_query(file, false, &packet, 1);
+    read_back(file, text, sizeof(text));
+    CHECK(strcmp(text, "1970-01-01T00:00:00.000001Z dns_query source=192.0.2.1 "
+                       "name=example.com qtype=28\n") == 0);
+}
+
 int main(void)
 {
     test_dropped_packets();
+    test_alert_text();
+    test_dns_text();
     return check_result();
 }

@@ -141,13 +141,13 @@ def port_scan(ports, interval=0.01, src=ATTACKER, dst=SERVER):
     return packets
 
 
-def syn_flood(count):
+def syn_flood(count, interval=0.01):
     """SYNs from many addresses. The server answers but nobody replies."""
     packets = []
     for i in range(count):
         client = f"203.0.113.{1 + i % 250}"
-        packets.append((i * 0.01, tcp(client, 1024 + i, SERVER, 80, SYN, i)))
-        packets.append((i * 0.01 + 0.001,
+        packets.append((i * interval, tcp(client, 1024 + i, SERVER, 80, SYN, i)))
+        packets.append((i * interval + 0.001,
                         tcp(SERVER, 80, client, 1024 + i, SYN | ACK, 5000, i + 1)))
     return packets
 
@@ -193,6 +193,21 @@ def fragments():
 def many_sources():
     return [(i * 0.001, tcp(f"203.0.113.{i}", 1, SERVER, 80, SYN))
             for i in range(50)]
+
+
+def full_default_table():
+    """One source more than the default table holds. FIN probes, because SYNs
+    would also be a flood."""
+    return [(i * 0.001, tcp(f"2001:db8::{1 + i:x}", 1, "2001:db8:1::1", 80, FIN))
+            for i in range(4097)]
+
+
+def bad_time():
+    """The ARP spoof with 2 million microseconds in the second timestamp."""
+    data = bytearray(pcap(arp_spoof()))
+    second_record = 24 + 16 + 60
+    data[second_record + 4:second_record + 8] = struct.pack("<I", 2_000_000)
+    return bytes(data)
 
 
 def refused():
@@ -253,6 +268,11 @@ def main():
         "hostile": pcap(hostile()),
         "fragments": pcap(fragments()),
         "many_sources": pcap(many_sources()),
+        "port_scan_repeated": pcap(port_scan(20)
+                                   + shifted(59.9, port_scan(60))),
+        "syn_flood_slow": pcap(syn_flood(200, interval=0.2)),
+        "full_default_table": pcap(full_default_table()),
+        "bad_time": bad_time(),
         "refused": pcap(refused()),
         "many_services": pcap(many_services()),
         "mixed": pcap(benign() + shifted(30, scan) + shifted(40, syn_flood(300))

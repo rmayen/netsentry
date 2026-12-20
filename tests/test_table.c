@@ -1,5 +1,6 @@
 #include "table.h"
 
+#include <stdalign.h>
 #include <string.h>
 
 #include "check.h"
@@ -78,6 +79,26 @@ static void test_many_keys(void)
     table_destroy(t);
 }
 
+static void test_values_are_aligned(void)
+{
+    struct table *t = table_create(4, 1);
+    for (uint32_t i = 0; i < 4; i++)
+        CHECK((uintptr_t)find_or_add(t, i) % alignof(max_align_t) == 0);
+    table_destroy(t);
+}
+
+static void test_hash_spreads_keys(void)
+{
+    /* With as many buckets as keys, chains stay short. The exact length
+     * depends on the hash, so the limit is generous. */
+    struct table *t = table_create(1000, sizeof(uint32_t));
+    for (uint32_t i = 0; i < 1000; i++)
+        find_or_add(t, i);
+    CHECK(table_longest_chain(t) >= 1);
+    CHECK(table_longest_chain(t) <= 20);
+    table_destroy(t);
+}
+
 static void test_bad_sizes(void)
 {
     CHECK(table_create(0, 4) == NULL);
@@ -91,6 +112,8 @@ int main(void)
     test_full_table_evicts_least_recently_used();
     test_single_entry();
     test_many_keys();
+    test_values_are_aligned();
+    test_hash_spreads_keys();
     test_bad_sizes();
     return check_result();
 }

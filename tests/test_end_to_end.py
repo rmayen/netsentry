@@ -70,6 +70,15 @@ class EndToEnd(unittest.TestCase):
     def test_cooldown(self):
         events, _ = self.read("port_scan", "--cooldown", "0", status=1)
         self.assertEqual(len(events), 5)
+        events, _ = self.read("syn_flood", "--cooldown", "0", status=1)
+        self.assertEqual(len(events), 3)
+
+    def test_default_cooldown(self):
+        """The alert at 0.19 s silences this source until 60.19 s."""
+        events, _ = self.read("port_scan_repeated", status=1)
+        self.assertEqual([e["time"] for e in events],
+                         ["2026-01-01T00:00:00.190000Z",
+                          "2026-01-01T00:01:00.380000Z"])
 
     def test_syn_flood(self):
         events, _ = self.read("syn_flood", status=1)
@@ -82,6 +91,15 @@ class EndToEnd(unittest.TestCase):
         self.assert_quiet("syn_flood_99")
         events, _ = self.read("syn_flood_99", "--flood-syns", "99", status=1)
         self.assertEqual(len(events), 1)
+
+    def test_syn_flood_window(self):
+        self.assert_quiet("syn_flood_slow")
+        events, _ = self.read("syn_flood_slow", "--flood-window", "60", status=1)
+        self.assertEqual(len(events), 1)
+
+    def test_impossible_timestamp(self):
+        events, _ = self.read("bad_time", status=1)
+        self.assertEqual(events[0]["time"], "2026-01-01T00:00:01.000000Z")
 
     def test_completed_connections_are_quiet(self):
         self.assert_quiet("many_services")
@@ -129,6 +147,8 @@ class EndToEnd(unittest.TestCase):
         text = run("-r", str(CAPTURES / "many_sources.pcap"),
                    "--table-size", "10").stdout
         self.assertIn("40 entries were evicted", text)
+        summary = self.assert_quiet("full_default_table")
+        self.assertEqual(summary["evictions"], 1)
 
     def test_text_output(self):
         result = run("-r", str(CAPTURES / "arp_spoof.pcap"))
@@ -167,6 +187,8 @@ class EndToEnd(unittest.TestCase):
                      ["-r", capture, "--scan-window", "ten"],
                      ["-r", capture, "--flood-syns", ""],
                      ["-r", capture, "--cooldown", "-1"],
+                     ["-r", capture, "--table-size", "0"],
+                     ["-r", capture, "--table-size", "16385"],
                      ["-r", capture, "--table-size", "99999999999999999999"]):
             with self.subTest(args):
                 result = run(*args)

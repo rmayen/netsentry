@@ -192,6 +192,25 @@ static void ack(struct detectors *d, uint8_t client, uint16_t port,
     CHECK(!check_syn_flood(d, &p, now, &a));
 }
 
+static void reset(struct detectors *d, struct packet p, uint32_t seq,
+                  uint32_t number)
+{
+    struct alert a;
+    p.tcp_seq = seq;
+    p.tcp_ack = number;
+    CHECK(!check_syn_flood(d, &p, START, &a));
+}
+
+static struct packet from_client(uint16_t port, uint8_t flags)
+{
+    return tcp(1, port, 100, 80, flags);
+}
+
+static struct packet from_server(uint16_t port, uint8_t flags)
+{
+    return tcp(100, 80, 1, port, flags);
+}
+
 static void test_flood_at_threshold(void)
 {
     struct detectors d = start(16);
@@ -230,6 +249,44 @@ static void test_flood_is_not_hidden_by_false_acks(void)
         ack(&d, 1, port, 1, START); /* the server has not answered */
         syn_ack(&d, 1, port, 7000, START);
         ack(&d, 1, port, 7000, START); /* 7001 would be right */
+    }
+    CHECK(syn(&d, 1, 5, START, &a));
+    detectors_free(&d);
+}
+
+/* The SYNs in these tests have sequence number 0, so 1 confirms them. */
+static void test_flood_ignores_reset_handshakes(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 100; port++) {
+        /* The port is closed. */
+        CHECK(!syn(&d, 1, port, START, &a));
+        reset(&d, from_server(port, TCP_RST | TCP_ACK), 0, 1);
+        /* The client gives up after the SYN-ACK. */
+        CHECK(!syn(&d, 1, port, START, &a));
+        syn_ack(&d, 1, port, 7000, START);
+        reset(&d, from_client(port, TCP_RST), 1, 0);
+        /* The server gives up after its SYN-ACK. */
+        CHECK(!syn(&d, 1, port, START, &a));
+        syn_ack(&d, 1, port, 7000, START);
+        reset(&d, from_server(port, TCP_RST), 7001, 0);
+    }
+    detectors_free(&d);
+}
+
+static void test_flood_is_not_hidden_by_false_resets(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 4; port++) {
+        CHECK(!syn(&d, 1, port, START, &a));
+        reset(&d, from_client(port, TCP_RST), 1, 0); /* before any answer */
+        reset(&d, from_server(port, TCP_RST), 1, 1); /* no ACK flag */
+        reset(&d, from_server(port, TCP_RST | TCP_ACK), 0, 2);
+        syn_ack(&d, 1, port, 7000, START);
+        reset(&d, from_client(port, TCP_RST), 2, 0);
+        reset(&d, from_server(port, TCP_RST), 7000, 0);
     }
     CHECK(syn(&d, 1, 5, START, &a));
     detectors_free(&d);
@@ -348,6 +405,8 @@ int main(void)
     test_flood_at_threshold();
     test_flood_ignores_completed_handshakes();
     test_flood_is_not_hidden_by_false_acks();
+    test_flood_ignores_reset_handshakes();
+    test_flood_is_not_hidden_by_false_resets();
     test_flood_repeats_and_window();
     test_flood_counts_each_target_port();
     test_flood_full_table();

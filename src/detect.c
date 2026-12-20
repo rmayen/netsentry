@@ -22,19 +22,22 @@ struct scan_source {
 };
 
 /* A handshake the client started but has not finished. */
-struct half_open {
+struct handshake {
     int64_t seen_at;
-    struct ip_addr client;
+    struct ip_addr peer; /* the side that is not in the table key */
     uint16_t client_port;
+    uint16_t server_port;
+    uint32_t client_seq; /* sequence number of the SYN */
+    uint32_t server_seq; /* sequence number of the SYN-ACK */
     bool answered;       /* the server sent SYN-ACK */
-    uint32_t server_seq; /* sequence number of that SYN-ACK */
 };
 
-/* State for one server address and port, with room for config.flood_syns. */
-struct flood_target {
+/* The unfinished handshakes of one server address and port, with room for
+ * config.flood_syns. */
+struct attempts {
     struct cooldown cooldown;
     size_t count;
-    struct half_open pending[];
+    struct handshake items[];
 };
 
 struct arp_binding {
@@ -80,8 +83,8 @@ bool detectors_init(struct detectors *detectors,
         config->table_size, sizeof(struct scan_source) +
                                 config->scan_ports * sizeof(struct seen_port));
     detectors->flood_targets = table_create(
-        config->table_size, sizeof(struct flood_target) +
-                                config->flood_syns * sizeof(struct half_open));
+        config->table_size, sizeof(struct attempts) +
+                                config->flood_syns * sizeof(struct handshake));
     detectors->arp_bindings =
         table_create(config->table_size, sizeof(struct arp_binding));
 
@@ -164,76 +167,56 @@ static bool same_address(const struct ip_addr *a, const struct ip_addr *b)
            memcmp(a->bytes, b->bytes, sizeof(a->bytes)) == 0;
 }
 
-static struct half_open *find_half_open(struct flood_target *target,
-                                        const struct ip_addr *client,
-                                        uint16_t client_port)
+static struct handshake new_handshake(const struct ip_addr *peer,
+                                      const struct packet *syn, int64_t now)
 {
-    for (size_t i = 0; i < target->count; i++) {
-        struct half_open *item = &target->pending[i];
+    return (struct handshake){
+        .seen_at = now,
+        .peer = *peer,
+        .client_port = syn->src_port,
+        .server_port = syn->dst_port,
+        .client_seq = syn->tcp_seq,
+    };
+}
+
+/* Returns NULL if nothing is known about this address and port. */
+static struct attempts *find_attempts(struct table *table,
+                                      const struct ip_addr *addr, uint16_t port)
+{
+    uint8_t key[TABLE_KEY_SIZE];
+    make_key(key, addr, port);
+    return table_find(table, key);
+}
+
+static struct handshake *find_handshake(struct attempts *attempts,
+                                        const struct ip_addr *peer,
+                                        uint16_t client_port,
+                                        uint16_t server_port)
+{
+    if (attempts == NULL)
+        return NULL;
+    for (size_t i = 0; i < attempts->count; i++) {
+        struct handshake *item = &attempts->items[i];
         if (item->client_port == client_port &&
-            same_address(&item->client, client))
+            item->server_port == server_port && same_address(&item->peer, peer))
             return item;
     }
     return NULL;
 }
 
-/* Step 1 of the handshake, client to server. Returns true on an alert. */
-static bool handle_syn(struct detectors *detectors, const struct packet *packet,
-                       int64_t now, struct alert *alert)
+/* Order does not matter, so the last item fills the gap. */
+static void remove_handshake(struct attempts *attempts, struct handshake *item)
 {
-    const struct detect_config *config = &detectors->config;
-    uint8_t key[TABLE_KEY_SIZE];
-    make_key(key, &packet->dst, packet->dst_port);
-    struct flood_target *target =
-        table_find_or_add(detectors->flood_targets, key);
-
-    if (in_cooldown(&target->cooldown, now, config->cooldown_us))
-        return false;
-
-    /* Drop old attempts, and this client's own one if this is a repeat SYN. */
-    size_t kept = 0;
-    for (size_t i = 0; i < target->count; i++) {
-        struct half_open item = target->pending[i];
-        bool repeat = item.client_port == packet->src_port &&
-                      same_address(&item.client, &packet->src);
-        if (!repeat &&
-            time_distance(now, item.seen_at) <= config->flood_window_us)
-            target->pending[kept++] = item;
-    }
-    target->pending[kept] = (struct half_open){
-        .seen_at = now,
-        .client = packet->src,
-        .client_port = packet->src_port,
-    };
-    target->count = kept + 1;
-    if (target->count < config->flood_syns)
-        return false;
-
-    *alert = (struct alert){
-        .type = ALERT_SYN_FLOOD,
-        .time_us = now,
-        .address = packet->dst,
-        .port = packet->dst_port,
-        .count = target->count,
-        .window_us = config->flood_window_us,
-    };
-    target->count = 0;
-    start_cooldown(&target->cooldown, now);
-    return true;
+    *item = attempts->items[attempts->count - 1];
+    attempts->count--;
 }
 
-/* Step 2, server to client. The server is the source here. */
-static void handle_syn_ack(struct detectors *detectors,
-                           const struct packet *packet)
+/* Step 2, server to client. */
+static void note_syn_ack(struct attempts *attempts, const struct ip_addr *peer,
+                         const struct packet *packet)
 {
-    uint8_t key[TABLE_KEY_SIZE];
-    make_key(key, &packet->src, packet->src_port);
-    struct flood_target *target = table_find(detectors->flood_targets, key);
-    if (target == NULL)
-        return;
-
-    struct half_open *item =
-        find_half_open(target, &packet->dst, packet->dst_port);
+    struct handshake *item =
+        find_handshake(attempts, peer, packet->dst_port, packet->src_port);
     if (item != NULL) {
         item->answered = true;
         item->server_seq = packet->tcp_seq;
@@ -243,22 +226,83 @@ static void handle_syn_ack(struct detectors *detectors,
 /* Step 3, client to server. The ACK must confirm the server's sequence number,
  * which a sender with a spoofed address never sees. Without that check a flood
  * could hide itself by sending a blind ACK after each SYN. */
-static void handle_ack(struct detectors *detectors, const struct packet *packet)
+static void note_ack(struct attempts *attempts, const struct ip_addr *peer,
+                     const struct packet *packet)
 {
+    struct handshake *item =
+        find_handshake(attempts, peer, packet->src_port, packet->dst_port);
+    if (item != NULL && item->answered &&
+        packet->tcp_ack == item->server_seq + 1)
+        remove_handshake(attempts, item);
+}
+
+/* A reset frees the server's slot, so the attempt no longer counts. Its numbers
+ * must fit the handshake, or anyone could erase attempts with blind resets. */
+static void handle_reset(struct table *targets, const struct packet *packet)
+{
+    /* From the server: it refuses the SYN, or gives up after its SYN-ACK. */
+    struct attempts *attempts =
+        find_attempts(targets, &packet->src, packet->src_port);
+    struct handshake *item = find_handshake(
+        attempts, &packet->dst, packet->dst_port, packet->src_port);
+    if (item != NULL) {
+        bool refused = (packet->tcp_flags & TCP_ACK) != 0 &&
+                       packet->tcp_ack == item->client_seq + 1;
+        bool gave_up =
+            item->answered && packet->tcp_seq == item->server_seq + 1;
+        if (refused || gave_up)
+            remove_handshake(attempts, item);
+        return;
+    }
+
+    /* From the client, which only has something to reset after a SYN-ACK. */
+    attempts = find_attempts(targets, &packet->dst, packet->dst_port);
+    item = find_handshake(attempts, &packet->src, packet->src_port,
+                          packet->dst_port);
+    if (item != NULL && item->answered &&
+        packet->tcp_seq == item->client_seq + 1)
+        remove_handshake(attempts, item);
+}
+
+/* Step 1, client to server. Returns true on an alert. */
+static bool handle_syn(struct detectors *detectors, const struct packet *packet,
+                       int64_t now, struct alert *alert)
+{
+    const struct detect_config *config = &detectors->config;
     uint8_t key[TABLE_KEY_SIZE];
     make_key(key, &packet->dst, packet->dst_port);
-    struct flood_target *target = table_find(detectors->flood_targets, key);
-    if (target == NULL)
-        return;
+    struct attempts *attempts =
+        table_find_or_add(detectors->flood_targets, key);
 
-    struct half_open *item =
-        find_half_open(target, &packet->src, packet->src_port);
-    if (item != NULL && item->answered &&
-        packet->tcp_ack == item->server_seq + 1) {
-        /* Order does not matter, so fill the gap with the last item. */
-        *item = target->pending[target->count - 1];
-        target->count--;
+    if (in_cooldown(&attempts->cooldown, now, config->cooldown_us))
+        return false;
+
+    /* Drop old attempts, and this client's own one if this is a repeat SYN. */
+    size_t kept = 0;
+    for (size_t i = 0; i < attempts->count; i++) {
+        struct handshake item = attempts->items[i];
+        bool repeat = item.client_port == packet->src_port &&
+                      same_address(&item.peer, &packet->src);
+        if (!repeat &&
+            time_distance(now, item.seen_at) <= config->flood_window_us)
+            attempts->items[kept++] = item;
     }
+    attempts->items[kept] = new_handshake(&packet->src, packet, now);
+    attempts->count = kept + 1;
+    if (attempts->count < config->flood_syns)
+        return false;
+
+    *alert = (struct alert){
+        .type = ALERT_SYN_FLOOD,
+        .time_us = now,
+        .address = packet->dst,
+        .port = packet->dst_port,
+        .count = attempts->count,
+        .window_us = config->flood_window_us,
+    };
+    attempts->count = 0;
+    start_cooldown(&attempts->cooldown, now);
+    return true;
 }
 
 bool check_syn_flood(struct detectors *detectors, const struct packet *packet,
@@ -267,14 +311,21 @@ bool check_syn_flood(struct detectors *detectors, const struct packet *packet,
     if (!packet->has_tcp)
         return false;
 
+    struct table *targets = detectors->flood_targets;
     switch (packet->tcp_flags & (TCP_SYN | TCP_ACK | TCP_RST)) {
     case TCP_SYN:
         return handle_syn(detectors, packet, now, alert);
     case TCP_SYN | TCP_ACK:
-        handle_syn_ack(detectors, packet);
+        note_syn_ack(find_attempts(targets, &packet->src, packet->src_port),
+                     &packet->dst, packet);
         return false;
     case TCP_ACK:
-        handle_ack(detectors, packet);
+        note_ack(find_attempts(targets, &packet->dst, packet->dst_port),
+                 &packet->src, packet);
+        return false;
+    case TCP_RST:
+    case TCP_RST | TCP_ACK:
+        handle_reset(targets, packet);
         return false;
     default:
         return false;

@@ -195,6 +195,17 @@ def many_sources():
             for i in range(50)]
 
 
+def refused():
+    """One client that keeps trying a closed port."""
+    packets = []
+    for i in range(100):
+        at = i * 0.05
+        packets.append((at, tcp(CLIENT, 42000 + i, SERVER, 81, SYN, 1000)))
+        packets.append((at + 0.001,
+                        tcp(SERVER, 81, CLIENT, 42000 + i, RST | ACK, 0, 1001)))
+    return packets
+
+
 def shifted(seconds, packets):
     return [(at + seconds, frame) for at, frame in packets]
 
@@ -231,6 +242,7 @@ def main():
         "hostile": pcap(hostile()),
         "fragments": pcap(fragments()),
         "many_sources": pcap(many_sources()),
+        "refused": pcap(refused()),
         "mixed": pcap(benign() + shifted(30, scan) + shifted(40, syn_flood(300))
                       + shifted(50, arp_spoof())),
         "empty": pcap([]),

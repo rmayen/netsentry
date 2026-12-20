@@ -141,7 +141,7 @@ static int run(pcap_t *capture, const struct options *options,
 
 int main(int argc, char **argv)
 {
-    /* Make a write to a closed pipe return an error instead of killing us. */
+    /* Make a write to a closed pipe return an error instead of ending the program. */
     signal(SIGPIPE, SIG_IGN);
 
     struct options options;

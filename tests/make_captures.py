@@ -176,7 +176,7 @@ def hostile():
         udp(CLIENT, 50000, DNS_SERVER, 53, loop),  # malformed: DNS pointer
         ethernet(0x88CC, b"lldp"),                 # unsupported
         ip_packet("2001:db8::1", "2001:db8::2", 44, b"\0" * 16),  # unsupported
-        udp(CLIENT, 50000, DNS_SERVER, 53, dns(name)),  # valid, but nasty
+        udp(CLIENT, 50000, DNS_SERVER, 53, dns(name)),  # valid, but the name needs escaping
     ]
     return [(i, frame) for i, frame in enumerate(frames)]
 

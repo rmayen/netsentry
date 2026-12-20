@@ -437,7 +437,6 @@ bool check_arp_spoof(struct detectors *detectors, const struct packet *packet,
     } else {
         if (memcmp(last, mac, MAC_LEN) == 0)
             return false;
-        /* Start a new list and a new cooldown. */
         memcpy(binding->macs[0], last, MAC_LEN);
         binding->count = 1;
         start_cooldown(&binding->cooldown, now);

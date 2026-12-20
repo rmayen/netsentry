@@ -66,7 +66,8 @@ for thresholds, time windows, the alert cooldown and the table size.
 
 `-i INTERFACE` captures live and usually needs root. It shares all its code with
 file reading apart from opening the interface, handling Ctrl-C and counting
-dropped packets, but it has no automated test.
+dropped packets. The tests run that part with a stand-in for libpcap, not on a
+real interface.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -120,9 +121,10 @@ python3 tests/make_captures.py build-fuzz/captures
   the capture missed the first one. Resets must also carry the right number.
 - **Ports whose handshake finishes do not count towards a scan**, so a client
   using many real services is not reported. A connect scan also finishes
-  handshakes on open ports, but the closed ones still count. A port tried more
-  than once in the window keeps counting, because otherwise a scanner could erase
-  probes by connecting to the same ports of a server that helps it.
+  handshakes on open ports, but the closed ones still count. A port keeps counting
+  if a second server is tried on it before the first handshake finishes, because
+  otherwise a scanner could erase probes by connecting to the same ports of a
+  server that helps it.
 - **Memory is fixed at startup.** Each detector has one table (4096 entries by
   default), and each entry holds at most as many items as the alert threshold.
   When a table is full, the least recently used entry is dropped. The summary
@@ -140,9 +142,10 @@ python3 tests/make_captures.py build-fuzz/captures
   be missed. One host scanning many ports also fills the flood table, which has
   an entry per address and port. The warning tells you it happened, not who did
   it.
-- An attacker whose forged packets pass the capture point can hide a flood by
-  also forging the server's side: a SYN-ACK and the matching ACK, or a reset. A
-  flood that resets each connection after the SYN-ACK is not reported either.
+- An attacker whose forged packets pass the capture point can hide a port scan or
+  a flood by forging the server's SYN-ACK and sending the matching ACK. A forged
+  reset also hides a flood, and so does resetting each connection after a real
+  SYN-ACK.
 - A scan that finds nearly every port open can be missed, since those handshakes
   finish. In turn, a client that opens connections to 20 different ports at the
   same moment is reported, because none of them has finished yet.

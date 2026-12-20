@@ -140,3 +140,7 @@ python3 tests/make_captures.py build-fuzz/captures
   collide and make lookups slower. The table size limits how slow.
 - It has been tested only on generated captures, not on real network traffic, so
   the default thresholds are starting points.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

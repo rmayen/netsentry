@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Runs the netsentry program on generated captures and checks what it prints.
 
-Usage: test_end_to_end.py NETSENTRY CAPTURE_DIRECTORY
+Usage: test_end_to_end.py NETSENTRY CAPTURE_DIRECTORY NETSENTRY_FAKE_LIVE
+
+The last one is netsentry linked with tests/fake_pcap.c instead of libpcap.
 """
 
 import json
@@ -12,12 +14,23 @@ import sys
 import unittest
 
 PROGRAM = ""
+FAKE_LIVE = ""
 CAPTURES = pathlib.Path()
 
 
-def run(*args, stdout=subprocess.PIPE):
-    return subprocess.run([PROGRAM, *args], stdout=stdout,
+def run(*args, stdout=subprocess.PIPE, program=None):
+    return subprocess.run([program or PROGRAM, *args], stdout=stdout,
                           stderr=subprocess.PIPE, text=True, timeout=60)
+
+
+def run_with_closed_pipe(*args, program=None):
+    """The reader is gone, as in: netsentry ... | head -0"""
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        return run(*args, stdout=writer, program=program)
+    finally:
+        os.close(writer)
 
 
 class EndToEnd(unittest.TestCase):
@@ -202,18 +215,26 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("usage:", result.stdout)
 
     def test_closed_pipe(self):
-        """The reader is gone, as in: netsentry ... | head -0"""
         for args in (["--help"], ["-r", str(CAPTURES / "benign.pcap")],
                      ["-r", str(CAPTURES / "syn_flood.pcap"), "--json"]):
             with self.subTest(args):
-                reader, writer = os.pipe()
-                os.close(reader)
-                try:
-                    result = run(*args, stdout=writer)
-                finally:
-                    os.close(writer)
+                result = run_with_closed_pipe(*args)
                 self.assertEqual(result.returncode, 3)
                 self.assertIn("could not write", result.stderr)
+
+    def test_live_capture_stops_when_output_fails(self):
+        result = run_with_closed_pipe("-i", "endless", "--dns",
+                                      program=FAKE_LIVE)
+        self.assertEqual(result.stderr,
+                         "netsentry: could not write the output\n")
+        self.assertEqual(result.returncode, 3)
+
+    def test_live_capture_counts_dropped_packets(self):
+        for interface, dropped in (("drops", 7), ("no-stats", None)):
+            with self.subTest(interface):
+                result = run("-i", interface, "--json", program=FAKE_LIVE)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout)["dropped"], dropped)
 
     @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full (Linux)")
     def test_full_disk(self):
@@ -224,8 +245,10 @@ class EndToEnd(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: test_end_to_end.py NETSENTRY CAPTURE_DIRECTORY")
+    if len(sys.argv) != 4:
+        sys.exit("usage: test_end_to_end.py NETSENTRY CAPTURE_DIRECTORY "
+                 "NETSENTRY_FAKE_LIVE")
     PROGRAM = os.path.abspath(sys.argv[1])
     CAPTURES = pathlib.Path(sys.argv[2])
+    FAKE_LIVE = os.path.abspath(sys.argv[3])
     unittest.main(argv=sys.argv[:1], verbosity=2)

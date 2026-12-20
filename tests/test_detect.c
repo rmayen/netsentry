@@ -188,6 +188,17 @@ static void test_scan_is_not_hidden_by_a_helper(void)
     }
     CHECK(scan_tcp(&d, tcp(1, 40000, 100, 5, TCP_SYN), 0, 0));
     detectors_free(&d);
+
+    /* The probe is sent while the connection to the helper is being made. */
+    d = start(16);
+    for (uint16_t port = 1; port <= 4; port++) {
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 200, port, TCP_SYN), 0, 0));
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 100, port, TCP_SYN), 0, 0));
+        CHECK(!scan_tcp(&d, tcp(200, port, 1, 40000, TCP_SYN | TCP_ACK), 7000, 1));
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 200, port, TCP_ACK), 1, 7001));
+    }
+    CHECK(scan_tcp(&d, tcp(1, 40000, 100, 5, TCP_SYN), 0, 0));
+    detectors_free(&d);
 }
 
 static void test_scan_cooldown(void)

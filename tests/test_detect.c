@@ -160,6 +160,28 @@ static void test_scan_ignores_completed_handshakes(void)
     detectors_free(&d);
 }
 
+static void test_scan_ignores_parallel_connections(void)
+{
+    /* Two connections at once to each port. All of them finish, the second one
+     * first on every other port. */
+    struct detectors d = start(16);
+    for (uint16_t port = 1; port <= 100; port++) {
+        uint16_t first = port % 2 == 0 ? 40000 : 40001;
+        uint16_t second = port % 2 == 0 ? 40001 : 40000;
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 100, port, TCP_SYN), 0, 0));
+        CHECK(!scan_tcp(&d, tcp(1, 40001, 100, port, TCP_SYN), 500, 0));
+        CHECK(!scan_tcp(&d, tcp(100, port, 1, 40000, TCP_SYN | TCP_ACK), 7000, 1));
+        CHECK(!scan_tcp(&d, tcp(100, port, 1, 40001, TCP_SYN | TCP_ACK), 9000,
+                        501));
+        CHECK(!scan_tcp(&d, tcp(1, first, 100, port, TCP_ACK), 1,
+                        first == 40000 ? 7001 : 9001));
+        CHECK(!scan_tcp(&d, tcp(1, second, 100, port, TCP_ACK), 1,
+                        second == 40000 ? 7001 : 9001));
+    }
+    CHECK(table_count(d.scan_sources) == 1);
+    detectors_free(&d);
+}
+
 static void test_scan_in_one_direction_only(void)
 {
     /* Without the server's side there is no proof that a handshake finished, so
@@ -624,6 +646,7 @@ int main(void)
     test_scan_window();
     test_scan_flags();
     test_scan_ignores_completed_handshakes();
+    test_scan_ignores_parallel_connections();
     test_scan_in_one_direction_only();
     test_scan_is_not_hidden_by_a_helper();
     test_scan_cooldown();

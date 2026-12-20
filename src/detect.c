@@ -24,7 +24,7 @@ struct handshake {
     uint16_t server_port;
     struct ip_addr peer; /* the side that is not in the table key */
     bool answered;       /* the server sent SYN-ACK */
-    bool shared;         /* port scan only: several attempts used this port */
+    bool shared;         /* port scan only: tried on several servers */
 };
 
 /*
@@ -212,9 +212,10 @@ static void note_ack(struct attempts *attempts, const struct ip_addr *peer,
 /*
  * Records a probe, and drops those outside the window on the way.
  *
- * A port is forgotten once its handshake finishes, but only if that was the one
- * attempt on the port. Otherwise a scanner could erase each probe by connecting
- * to the same port of a server that cooperates.
+ * A port is forgotten once its handshake finishes, unless another server was
+ * tried on the same port meanwhile. Otherwise a scanner could erase each probe by
+ * connecting to the same port of a server that cooperates. A second connection to
+ * the same server is fine: if the first one finishes, the port is open.
  */
 static void remember_probe(struct attempts *attempts,
                            const struct packet *packet, int64_t now,
@@ -230,12 +231,10 @@ static void remember_probe(struct attempts *attempts,
             attempts->items[kept++] = item;
             continue;
         }
-        bool repeat = item.client_port == current.client_port &&
-                      item.client_seq == current.client_seq &&
-                      same_address(&item.peer, &current.peer);
+        bool same_server = same_address(&item.peer, &current.peer);
         current = item;
         current.seen_at = now;
-        current.shared = item.shared || !repeat;
+        current.shared = item.shared || !same_server;
     }
     attempts->items[kept] = current;
     attempts->count = kept + 1;

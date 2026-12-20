@@ -25,8 +25,16 @@ add_library(netsentry_core STATIC
   src/dns.c
   src/table.c
   src/detect.c
+  src/options.c
+  src/output.c
 )
 target_include_directories(netsentry_core PUBLIC src)
+
+find_path(PCAP_INCLUDE_DIR pcap/pcap.h REQUIRED)
+find_library(PCAP_LIBRARY pcap REQUIRED)
+add_executable(netsentry src/main.c)
+target_include_directories(netsentry PRIVATE ${PCAP_INCLUDE_DIR})
+target_link_libraries(netsentry PRIVATE netsentry_core ${PCAP_LIBRARY})
 
 enable_testing()
 

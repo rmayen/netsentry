@@ -9,6 +9,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(NETSENTRY_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+option(NETSENTRY_FUZZ "Build the libFuzzer target (needs LLVM Clang)" OFF)
 
 add_compile_options(-Wall -Wextra -Werror)
 # With strict C17, glibc hides the POSIX and BSD names that we and pcap.h use.
@@ -49,6 +50,7 @@ add_unit_test(test_packet)
 add_unit_test(test_dns)
 add_unit_test(test_table)
 add_unit_test(test_detect)
+add_unit_test(test_mutation fuzz/fuzz_packet.c)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(CAPTURES ${CMAKE_BINARY_DIR}/captures)
@@ -60,3 +62,25 @@ add_test(NAME test_end_to_end
           $<TARGET_FILE:netsentry> ${CAPTURES})
 set_tests_properties(make_captures PROPERTIES FIXTURES_SETUP captures)
 set_tests_properties(test_end_to_end PROPERTIES FIXTURES_REQUIRED captures)
+
+if(NETSENTRY_FUZZ)
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS -fsanitize=fuzzer)
+  check_c_source_compiles("
+    #include <stddef.h>
+    #include <stdint.h>
+    int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+    int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+    { (void)data; (void)size; return 0; }" HAVE_LIBFUZZER)
+  unset(CMAKE_REQUIRED_FLAGS)
+  if(NOT HAVE_LIBFUZZER)
+    message(FATAL_ERROR "This compiler has no libFuzzer. Use LLVM Clang; "
+                        "Apple's does not include it.")
+  endif()
+  # Built from the sources, not the library, so the parser is instrumented.
+  add_executable(fuzz_packet fuzz/fuzz_packet.c src/packet.c src/dns.c)
+  target_include_directories(fuzz_packet PRIVATE src)
+  target_compile_options(fuzz_packet PRIVATE
+    -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+  target_link_options(fuzz_packet PRIVATE -fsanitize=fuzzer,address,undefined)
+endif()

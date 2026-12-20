@@ -4,20 +4,24 @@
 set -eu
 build=$1
 
+# check HIGHEST_NORMAL_STATUS COMMAND...
 check() {
+    highest=$1
+    shift
     status=0
     valgrind --quiet --leak-check=full --error-exitcode=99 "$@" >/dev/null ||
         status=$?
-    # 1 and 3 are normal results of netsentry on these captures.
-    case $status in
-    0 | 1 | 3) echo "ok: $*" ;;
-    *) echo "failed with status $status: $*"; exit 1 ;;
-    esac
+    if [ "$status" -gt "$highest" ] || [ "$status" -eq 2 ]; then
+        echo "failed with status $status: $*"
+        exit 1
+    fi
+    echo "ok: $*"
 }
 
-for name in packet dns table detect mutation; do
-    check "$build/test_$name"
+for name in packet dns table detect output mutation; do
+    check 0 "$build/test_$name"
 done
+# netsentry itself returns 1 for alerts and 3 for a damaged capture.
 for capture in "$build"/captures/*.pcap; do
-    check "$build/netsentry" -r "$capture" --json --dns
+    check 3 "$build/netsentry" -r "$capture" --json --dns
 done

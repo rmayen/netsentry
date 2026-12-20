@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#define MAX_TIME_SECONDS INT64_C(253402300799) /* end of the year 9999 */
+
 /* How far past the SYN-ACK a client's ACK may be and still finish the
  * handshake. This allows for a few ACKs missing from the capture, while a blind
  * guess still has only 1 chance in 65536. */
@@ -16,11 +18,11 @@ struct cooldown {
 /* A handshake the client started but has not finished. */
 struct handshake {
     int64_t seen_at;
-    struct ip_addr peer; /* the side that is not in the table key */
-    uint16_t client_port;
-    uint16_t server_port;
     uint32_t client_seq; /* sequence number of the SYN */
     uint32_t server_seq; /* sequence number of the SYN-ACK */
+    uint16_t client_port;
+    uint16_t server_port;
+    struct ip_addr peer; /* the side that is not in the table key */
     bool answered;       /* the server sent SYN-ACK */
     bool shared;         /* port scan only: several attempts used this port */
 };
@@ -50,6 +52,17 @@ struct arp_binding {
     size_t count;
     uint8_t macs[ARP_LISTED_MACS][MAC_LEN];
 };
+
+int64_t packet_time(int64_t seconds, int64_t micros)
+{
+    if (seconds < 0)
+        seconds = 0;
+    if (seconds > MAX_TIME_SECONDS)
+        seconds = MAX_TIME_SECONDS;
+    if (micros < 0 || micros >= USEC_PER_SEC)
+        micros = 0;
+    return seconds * USEC_PER_SEC + micros;
+}
 
 /* Captures can contain timestamps that go backwards, so compare the distance
  * in both directions. */

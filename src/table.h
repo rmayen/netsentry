@@ -28,4 +28,8 @@ void *table_find_or_add(struct table *table,
 size_t table_count(const struct table *table);
 uint64_t table_evictions(const struct table *table);
 
+/* The length of the longest hash chain. For tests, which use it to check that
+ * the hash spreads the keys. */
+size_t table_longest_chain(const struct table *table);
+
 #endif

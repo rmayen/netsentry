@@ -166,3 +166,17 @@ uint64_t table_evictions(const struct table *table)
 {
     return table->evictions;
 }
+
+size_t table_longest_chain(const struct table *table)
+{
+    size_t longest = 0;
+    for (uint32_t i = 0; i < table->capacity; i++) {
+        size_t length = 0;
+        for (uint32_t at = table->buckets[i]; at != NONE;
+             at = table->entries[at].chain_next)
+            length++;
+        if (length > longest)
+            longest = length;
+    }
+    return longest;
+}

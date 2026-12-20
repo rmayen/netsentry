@@ -11,6 +11,11 @@
 /* All times are packet timestamps in microseconds since 1970. */
 #define USEC_PER_SEC INT64_C(1000000)
 
+/* Joins the two parts of a timestamp. They come from the capture file and can
+ * hold any value, so they are clamped to keep later arithmetic and date
+ * formatting in range. */
+int64_t packet_time(int64_t seconds, int64_t micros);
+
 struct detect_config {
     size_t scan_ports;       /* distinct ports that count as a scan */
     int64_t scan_window_us;

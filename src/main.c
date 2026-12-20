@@ -17,7 +17,6 @@ enum {
 
 #define SNAPSHOT_LEN 65535
 #define READ_TIMEOUT_MS 1000
-#define MAX_TIME_SECONDS INT64_C(253402300799) /* end of the year 9999 */
 
 /* Used only by the signal handler. */
 static pcap_t *live_capture;
@@ -26,22 +25,6 @@ static void stop_capture(int signal_number)
 {
     (void)signal_number;
     pcap_breakloop(live_capture);
-}
-
-/* Timestamps come from the file, so they can hold any value. Clamping them
- * keeps later arithmetic and date formatting in range. */
-static int64_t packet_time(const struct pcap_pkthdr *header)
-{
-    int64_t seconds = (int64_t)header->ts.tv_sec;
-    int64_t micros = (int64_t)header->ts.tv_usec;
-
-    if (seconds < 0)
-        seconds = 0;
-    if (seconds > MAX_TIME_SECONDS)
-        seconds = MAX_TIME_SECONDS;
-    if (micros < 0 || micros >= USEC_PER_SEC)
-        micros = 0;
-    return seconds * USEC_PER_SEC + micros;
 }
 
 static pcap_t *open_capture(const struct options *options)
@@ -92,7 +75,7 @@ static void process_packet(const struct options *options,
 {
     struct packet packet;
     struct alert alert;
-    int64_t now = packet_time(header);
+    int64_t now = packet_time(header->ts.tv_sec, header->ts.tv_usec);
 
     enum parse_status status = parse_packet(data, header->caplen, &packet);
     count_packet(summary, &packet, status);

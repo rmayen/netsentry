@@ -206,6 +206,17 @@ def refused():
     return packets
 
 
+def many_services():
+    """One client finishing connections to many ports, as passive FTP does on
+    one server, and then to one port on each of many servers."""
+    packets = []
+    for i in range(30):
+        packets += connection(i * 0.1, CLIENT, 43000 + i, SERVER, 50000 + i)
+        packets += connection(20 + i * 0.1, CLIENT, 44000 + i,
+                              f"198.51.100.{100 + i}", 8000 + i)
+    return packets
+
+
 def shifted(seconds, packets):
     return [(at + seconds, frame) for at, frame in packets]
 
@@ -243,6 +254,7 @@ def main():
         "fragments": pcap(fragments()),
         "many_sources": pcap(many_sources()),
         "refused": pcap(refused()),
+        "many_services": pcap(many_services()),
         "mixed": pcap(benign() + shifted(30, scan) + shifted(40, syn_flood(300))
                       + shifted(50, arp_spoof())),
         "empty": pcap([]),

@@ -83,6 +83,9 @@ class EndToEnd(unittest.TestCase):
         events, _ = self.read("syn_flood_99", "--flood-syns", "99", status=1)
         self.assertEqual(len(events), 1)
 
+    def test_completed_connections_are_quiet(self):
+        self.assert_quiet("many_services")
+
     def test_refused_connections_are_quiet(self):
         self.assert_quiet("refused")
 

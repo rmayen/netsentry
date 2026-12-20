@@ -13,19 +13,6 @@ struct cooldown {
     int64_t alerted_at;
 };
 
-struct seen_port {
-    int64_t seen_at;
-    uint16_t port;
-};
-
-/* State for one source address. ports has room for config.scan_ports items,
- * because reaching that number raises the alert and empties the list. */
-struct scan_source {
-    struct cooldown cooldown;
-    size_t count;
-    struct seen_port ports[];
-};
-
 /* A handshake the client started but has not finished. */
 struct handshake {
     int64_t seen_at;
@@ -35,10 +22,16 @@ struct handshake {
     uint32_t client_seq; /* sequence number of the SYN */
     uint32_t server_seq; /* sequence number of the SYN-ACK */
     bool answered;       /* the server sent SYN-ACK */
+    bool shared;         /* port scan only: several attempts used this port */
 };
 
-/* The unfinished handshakes of one server address and port, with room for
- * config.flood_syns. */
+/*
+ * The unfinished handshakes of one table key. For the port scan detector the key
+ * is the client and there is one item per server port. For the SYN flood
+ * detector the key is the server address and port and there is one item per
+ * client address and port. There is room for as many items as the threshold,
+ * because reaching it raises the alert and empties the list.
+ */
 struct attempts {
     struct cooldown cooldown;
     size_t count;
@@ -85,8 +78,8 @@ bool detectors_init(struct detectors *detectors,
 {
     detectors->config = *config;
     detectors->scan_sources = table_create(
-        config->table_size, sizeof(struct scan_source) +
-                                config->scan_ports * sizeof(struct seen_port));
+        config->table_size, sizeof(struct attempts) +
+                                config->scan_ports * sizeof(struct handshake));
     detectors->flood_targets = table_create(
         config->table_size, sizeof(struct attempts) +
                                 config->flood_syns * sizeof(struct handshake));
@@ -114,56 +107,6 @@ uint64_t detectors_evictions(const struct detectors *detectors)
     return table_evictions(detectors->scan_sources) +
            table_evictions(detectors->flood_targets) +
            table_evictions(detectors->arp_bindings);
-}
-
-/* Records a probe of port. Ports last seen outside the window are dropped on
- * the way. */
-static void remember_port(struct scan_source *source, uint16_t port,
-                          int64_t now, int64_t window)
-{
-    size_t kept = 0;
-    for (size_t i = 0; i < source->count; i++) {
-        struct seen_port item = source->ports[i];
-        if (item.port != port && time_distance(now, item.seen_at) <= window)
-            source->ports[kept++] = item;
-    }
-    source->ports[kept].port = port;
-    source->ports[kept].seen_at = now;
-    source->count = kept + 1;
-}
-
-bool check_port_scan(struct detectors *detectors, const struct packet *packet,
-                     int64_t now, struct alert *alert)
-{
-    /* In a normal connection every segment after the client's SYN has ACK or
-     * RST set. A segment with neither is a SYN, FIN, NULL or Xmas probe. This
-     * also ignores a server's SYN-ACKs to many client ports. */
-    if (!packet->has_tcp || (packet->tcp_flags & (TCP_ACK | TCP_RST)) != 0)
-        return false;
-
-    const struct detect_config *config = &detectors->config;
-    uint8_t key[TABLE_KEY_SIZE];
-    make_key(key, &packet->src, 0);
-    struct scan_source *source =
-        table_find_or_add(detectors->scan_sources, key);
-
-    if (in_cooldown(&source->cooldown, now, config->cooldown_us))
-        return false;
-
-    remember_port(source, packet->dst_port, now, config->scan_window_us);
-    if (source->count < config->scan_ports)
-        return false;
-
-    *alert = (struct alert){
-        .type = ALERT_PORT_SCAN,
-        .time_us = now,
-        .address = packet->src,
-        .count = source->count,
-        .window_us = config->scan_window_us,
-    };
-    source->count = 0;
-    start_cooldown(&source->cooldown, now);
-    return true;
 }
 
 static bool same_address(const struct ip_addr *a, const struct ip_addr *b)
@@ -236,13 +179,99 @@ static void note_ack(struct attempts *attempts, const struct ip_addr *peer,
 {
     struct handshake *item =
         find_handshake(attempts, peer, packet->src_port, packet->dst_port);
-    if (item == NULL || !item->answered)
+    if (item == NULL || !item->answered || item->shared)
         return;
 
     /* Unsigned, so this also works when sequence numbers wrap around. */
     uint32_t ahead = packet->tcp_ack - (item->server_seq + 1);
     if (ahead <= MAX_ACK_AHEAD)
         remove_handshake(attempts, item);
+}
+
+/*
+ * Records a probe, and drops those outside the window on the way.
+ *
+ * A port is forgotten once its handshake finishes, but only if that was the one
+ * attempt on the port. Otherwise a scanner could erase each probe by connecting
+ * to the same port of a server that cooperates.
+ */
+static void remember_probe(struct attempts *attempts,
+                           const struct packet *packet, int64_t now,
+                           int64_t window)
+{
+    struct handshake current = new_handshake(&packet->dst, packet, now);
+    size_t kept = 0;
+    for (size_t i = 0; i < attempts->count; i++) {
+        struct handshake item = attempts->items[i];
+        if (time_distance(now, item.seen_at) > window)
+            continue;
+        if (item.server_port != current.server_port) {
+            attempts->items[kept++] = item;
+            continue;
+        }
+        bool repeat = item.client_port == current.client_port &&
+                      item.client_seq == current.client_seq &&
+                      same_address(&item.peer, &current.peer);
+        current = item;
+        current.seen_at = now;
+        current.shared = item.shared || !repeat;
+    }
+    attempts->items[kept] = current;
+    attempts->count = kept + 1;
+}
+
+static bool handle_probe(struct detectors *detectors,
+                         const struct packet *packet, int64_t now,
+                         struct alert *alert)
+{
+    const struct detect_config *config = &detectors->config;
+    uint8_t key[TABLE_KEY_SIZE];
+    make_key(key, &packet->src, 0);
+    struct attempts *attempts = table_find_or_add(detectors->scan_sources, key);
+
+    if (in_cooldown(&attempts->cooldown, now, config->cooldown_us))
+        return false;
+
+    remember_probe(attempts, packet, now, config->scan_window_us);
+    if (attempts->count < config->scan_ports)
+        return false;
+
+    *alert = (struct alert){
+        .type = ALERT_PORT_SCAN,
+        .time_us = now,
+        .address = packet->src,
+        .count = attempts->count,
+        .window_us = config->scan_window_us,
+    };
+    attempts->count = 0;
+    start_cooldown(&attempts->cooldown, now);
+    return true;
+}
+
+bool check_port_scan(struct detectors *detectors, const struct packet *packet,
+                     int64_t now, struct alert *alert)
+{
+    if (!packet->has_tcp)
+        return false;
+
+    struct table *sources = detectors->scan_sources;
+    switch (packet->tcp_flags & (TCP_SYN | TCP_ACK | TCP_RST)) {
+    case TCP_SYN:
+    case 0:
+        /* In a normal connection every segment after the client's SYN has ACK
+         * or RST set. One with none of the three is a FIN, NULL or Xmas
+         * probe. */
+        return handle_probe(detectors, packet, now, alert);
+    case TCP_SYN | TCP_ACK:
+        note_syn_ack(find_attempts(sources, &packet->dst, 0), &packet->src,
+                     packet);
+        return false;
+    case TCP_ACK:
+        note_ack(find_attempts(sources, &packet->src, 0), &packet->dst, packet);
+        return false;
+    default:
+        return false;
+    }
 }
 
 /* A reset frees the server's slot, so the attempt no longer counts. Its numbers

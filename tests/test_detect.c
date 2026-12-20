@@ -122,6 +122,74 @@ static void test_scan_flags(void)
     detectors_free(&d);
 }
 
+/* Sends one segment through the scan detector. */
+static bool scan_tcp(struct detectors *d, struct packet p, uint32_t seq,
+                     uint32_t number)
+{
+    struct alert a;
+    p.tcp_seq = seq;
+    p.tcp_ack = number;
+    return check_port_scan(d, &p, START, &a);
+}
+
+/* Client 1 connects to a port of a server. */
+static bool scan_connect(struct detectors *d, uint8_t server, uint16_t port)
+{
+    bool alert = scan_tcp(d, tcp(1, 40000, server, port, TCP_SYN), 0, 0);
+    alert |= scan_tcp(d, tcp(server, port, 1, 40000, TCP_SYN | TCP_ACK), 7000, 1);
+    alert |= scan_tcp(d, tcp(1, 40000, server, port, TCP_ACK), 1, 7001);
+    return alert;
+}
+
+static void test_scan_ignores_completed_handshakes(void)
+{
+    struct detectors d = start(16);
+    for (uint16_t port = 1; port <= 100; port++) {
+        CHECK(!scan_connect(&d, 100, port));
+        CHECK(!scan_connect(&d, (uint8_t)(100 + port), (uint16_t)(port + 200)));
+    }
+
+    /* A connect scan finishes the handshake on open ports. The closed ones
+     * still give it away. */
+    for (uint16_t port = 1; port <= 4; port++) {
+        CHECK(!scan_connect(&d, 100, (uint16_t)(1000 + port)));
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 100, port, TCP_SYN), 0, 0));
+        CHECK(!scan_tcp(&d, tcp(100, port, 1, 40000, TCP_RST | TCP_ACK), 0, 1));
+    }
+    CHECK(scan_tcp(&d, tcp(1, 40000, 100, 5, TCP_SYN), 0, 0));
+    detectors_free(&d);
+}
+
+static void test_scan_in_one_direction_only(void)
+{
+    /* Without the server's side there is no proof that a handshake finished, so
+     * the ports count. */
+    struct detectors d = start(16);
+    for (uint16_t port = 1; port <= 4; port++) {
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 100, port, TCP_SYN), 0, 0));
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 100, port, TCP_ACK), 1, 7001));
+    }
+    CHECK(scan_tcp(&d, tcp(1, 40000, 100, 5, TCP_SYN), 0, 0));
+    detectors_free(&d);
+}
+
+static void test_scan_is_not_hidden_by_a_helper(void)
+{
+    /* The scanner also connects to the same port of a server that helps it,
+     * before or after the probe. That must not erase the probe. */
+    struct detectors d = start(16);
+    for (uint16_t port = 1; port <= 4; port++) {
+        struct packet probe_syn = tcp(1, 40000, 100, port, TCP_SYN);
+        CHECK(!scan_tcp(&d, probe_syn, 0, 0));
+        CHECK(!scan_connect(&d, 200, port));
+        CHECK(!scan_tcp(&d, tcp(1, 40000, 200, port, TCP_SYN), 0, 0));
+        CHECK(!scan_tcp(&d, probe_syn, 0, 0));
+        CHECK(!scan_connect(&d, 200, port));
+    }
+    CHECK(scan_tcp(&d, tcp(1, 40000, 100, 5, TCP_SYN), 0, 0));
+    detectors_free(&d);
+}
+
 static void test_scan_cooldown(void)
 {
     struct detectors d = start(16);
@@ -432,6 +500,9 @@ int main(void)
     test_scan_counts_distinct_ports_per_source();
     test_scan_window();
     test_scan_flags();
+    test_scan_ignores_completed_handshakes();
+    test_scan_in_one_direction_only();
+    test_scan_is_not_hidden_by_a_helper();
     test_scan_cooldown();
     test_scan_clock_going_backwards();
     test_scan_full_table();

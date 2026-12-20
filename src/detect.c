@@ -2,6 +2,11 @@
 
 #include <string.h>
 
+/* How far past the SYN-ACK a client's ACK may be and still finish the
+ * handshake. This allows for a few ACKs missing from the capture, while a blind
+ * guess still has only 1 chance in 65536. */
+#define MAX_ACK_AHEAD 65535
+
 /* When this key last raised an alert. */
 struct cooldown {
     bool alerted;
@@ -231,8 +236,12 @@ static void note_ack(struct attempts *attempts, const struct ip_addr *peer,
 {
     struct handshake *item =
         find_handshake(attempts, peer, packet->src_port, packet->dst_port);
-    if (item != NULL && item->answered &&
-        packet->tcp_ack == item->server_seq + 1)
+    if (item == NULL || !item->answered)
+        return;
+
+    /* Unsigned, so this also works when sequence numbers wrap around. */
+    uint32_t ahead = packet->tcp_ack - (item->server_seq + 1);
+    if (ahead <= MAX_ACK_AHEAD)
         remove_handshake(attempts, item);
 }
 
@@ -277,17 +286,24 @@ static bool handle_syn(struct detectors *detectors, const struct packet *packet,
     if (in_cooldown(&attempts->cooldown, now, config->cooldown_us))
         return false;
 
-    /* Drop old attempts, and this client's own one if this is a repeat SYN. */
+    /* Drop old attempts. A repeat of the same SYN replaces the first one but
+     * keeps what is known about the server's answer. */
+    struct handshake current = new_handshake(&packet->src, packet, now);
     size_t kept = 0;
     for (size_t i = 0; i < attempts->count; i++) {
         struct handshake item = attempts->items[i];
-        bool repeat = item.client_port == packet->src_port &&
-                      same_address(&item.peer, &packet->src);
-        if (!repeat &&
-            time_distance(now, item.seen_at) <= config->flood_window_us)
+        if (item.client_port == current.client_port &&
+            same_address(&item.peer, &current.peer)) {
+            if (item.client_seq == current.client_seq) {
+                current.answered = item.answered;
+                current.server_seq = item.server_seq;
+            }
+        } else if (time_distance(now, item.seen_at) <=
+                   config->flood_window_us) {
             attempts->items[kept++] = item;
+        }
     }
-    attempts->items[kept] = new_handshake(&packet->src, packet, now);
+    attempts->items[kept] = current;
     attempts->count = kept + 1;
     if (attempts->count < config->flood_syns)
         return false;

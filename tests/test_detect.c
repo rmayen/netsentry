@@ -254,6 +254,39 @@ static void test_flood_is_not_hidden_by_false_acks(void)
     detectors_free(&d);
 }
 
+static void test_flood_allows_for_missed_packets(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    for (uint16_t port = 1; port <= 100; port++) {
+        /* The SYN is seen again after the SYN-ACK. */
+        CHECK(!syn(&d, 1, port, START, &a));
+        syn_ack(&d, 1, port, 7000, START);
+        CHECK(!syn(&d, 1, port, START, &a));
+        ack(&d, 1, port, 7001, START);
+        /* The final ACK was not captured, but a later one was. */
+        CHECK(!syn(&d, 2, port, START, &a));
+        syn_ack(&d, 2, port, UINT32_MAX - 10, START);
+        ack(&d, 2, port, 1000, START);
+    }
+
+    /* An ACK far ahead is a guess, and a SYN with a new sequence number is a
+     * new attempt that the old SYN-ACK does not answer. */
+    CHECK(!syn(&d, 3, 1, START, &a));
+    syn_ack(&d, 3, 1, 7000, START);
+    ack(&d, 3, 1, 7001 + 65536, START);
+    for (uint16_t port = 2; port <= 4; port++) {
+        struct packet p = tcp(3, port, 100, 80, TCP_SYN);
+        CHECK(!check_syn_flood(&d, &p, START, &a));
+        syn_ack(&d, 3, port, 7000, START);
+        p.tcp_seq = 500;
+        CHECK(!check_syn_flood(&d, &p, START, &a));
+        ack(&d, 3, port, 7001, START);
+    }
+    CHECK(syn(&d, 3, 5, START, &a));
+    detectors_free(&d);
+}
+
 /* The SYNs in these tests have sequence number 0, so 1 confirms them. */
 static void test_flood_ignores_reset_handshakes(void)
 {
@@ -405,6 +438,7 @@ int main(void)
     test_flood_at_threshold();
     test_flood_ignores_completed_handshakes();
     test_flood_is_not_hidden_by_false_acks();
+    test_flood_allows_for_missed_packets();
     test_flood_ignores_reset_handshakes();
     test_flood_is_not_hidden_by_false_resets();
     test_flood_repeats_and_window();

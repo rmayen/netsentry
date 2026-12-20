@@ -179,11 +179,26 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("usage:", result.stdout)
 
+    def test_closed_pipe(self):
+        """The reader is gone, as in: netsentry ... | head -0"""
+        for args in (["--help"], ["-r", str(CAPTURES / "benign.pcap")],
+                     ["-r", str(CAPTURES / "syn_flood.pcap"), "--json"]):
+            with self.subTest(args):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    result = run(*args, stdout=writer)
+                finally:
+                    os.close(writer)
+                self.assertEqual(result.returncode, 3)
+                self.assertIn("could not write", result.stderr)
+
     @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full (Linux)")
     def test_full_disk(self):
-        with open("/dev/full", "w") as full:
-            result = run("-r", str(CAPTURES / "benign.pcap"), stdout=full)
-        self.assertEqual(result.returncode, 3)
+        for args in (["--help"], ["-r", str(CAPTURES / "benign.pcap")]):
+            with self.subTest(args), open("/dev/full", "w") as full:
+                result = run(*args, stdout=full)
+                self.assertEqual(result.returncode, 3)
 
 
 if __name__ == "__main__":

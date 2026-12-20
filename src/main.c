@@ -107,6 +107,16 @@ static void process_packet(const struct options *options,
         report(options, summary, &alert);
 }
 
+/* Returns status, or EXIT_CAPTURE if some output was lost. */
+static int finish_output(int status)
+{
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fputs("netsentry: could not write the output\n", stderr);
+        return EXIT_CAPTURE;
+    }
+    return status;
+}
+
 static int run(pcap_t *capture, const struct options *options,
                struct detectors *detectors)
 {
@@ -120,31 +130,32 @@ static int run(pcap_t *capture, const struct options *options,
     while ((result = pcap_next_ex(capture, &header, &data)) >= 0) {
         if (result == 1)
             process_packet(options, detectors, &summary, header, data);
+        if (ferror(stdout))
+            break; /* nobody can see the alerts, so do not keep capturing */
     }
 
     summary.evictions = detectors_evictions(detectors);
     print_summary(stdout, options->json, &summary);
 
-    if (result != PCAP_ERROR_BREAK) {
+    if (result < 0 && result != PCAP_ERROR_BREAK) {
         fprintf(stderr, "netsentry: %s\n", pcap_geterr(capture));
         return EXIT_CAPTURE;
     }
-    if (fflush(stdout) != 0 || ferror(stdout)) {
-        fputs("netsentry: could not write the output\n", stderr);
-        return EXIT_CAPTURE;
-    }
-    return summary.alerts > 0 ? EXIT_ALERTS : EXIT_NO_ALERTS;
+    return finish_output(summary.alerts > 0 ? EXIT_ALERTS : EXIT_NO_ALERTS);
 }
 
 int main(int argc, char **argv)
 {
+    /* Make a write to a closed pipe return an error instead of killing us. */
+    signal(SIGPIPE, SIG_IGN);
+
     struct options options;
     switch (parse_options(argc, argv, &options)) {
     case OPTIONS_OK:
         break;
     case OPTIONS_HELP:
         print_usage(stdout);
-        return EXIT_NO_ALERTS;
+        return finish_output(EXIT_NO_ALERTS);
     case OPTIONS_ERROR:
         fputs("try: netsentry --help\n", stderr);
         return EXIT_USAGE;

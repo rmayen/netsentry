@@ -23,6 +23,7 @@ endif()
 add_library(netsentry_core STATIC
   src/packet.c
   src/dns.c
+  src/table.c
 )
 target_include_directories(netsentry_core PUBLIC src)
 
@@ -37,3 +38,4 @@ endfunction()
 
 add_unit_test(test_packet)
 add_unit_test(test_dns)
+add_unit_test(test_table)

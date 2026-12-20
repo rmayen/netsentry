@@ -455,6 +455,50 @@ static void test_arp_change(void)
     detectors_free(&d);
 }
 
+static void test_arp_new_mac_during_cooldown(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    CHECK(!see_arp(&d, 1, 0x01, START, &a));
+    CHECK(see_arp(&d, 1, 0x02, START + 1 * SEC, &a));
+    /* Someone else takes the address before the cooldown ends. */
+    CHECK(see_arp(&d, 1, 0x66, START + 30 * SEC, &a));
+    CHECK(a.old_mac[5] == 0x02 && a.new_mac[5] == 0x66);
+    for (int i = 31; i < 200; i++)
+        CHECK(!see_arp(&d, 1, 0x66, START + i * SEC, &a));
+    detectors_free(&d);
+}
+
+static void test_arp_known_mac_held_after_cooldown(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    CHECK(!see_arp(&d, 1, 0x01, START, &a));
+    CHECK(see_arp(&d, 1, 0x66, START, &a));
+    /* Going back to a MAC already in the report waits for the cooldown. */
+    for (int i = 1; i < 60; i++)
+        CHECK(!see_arp(&d, 1, 0x01, START + i * SEC, &a));
+    CHECK(see_arp(&d, 1, 0x01, START + 60 * SEC, &a));
+    CHECK(a.old_mac[5] == 0x66 && a.new_mac[5] == 0x01);
+    detectors_free(&d);
+}
+
+static void test_arp_alerts_are_limited(void)
+{
+    struct detectors d = start(16);
+    struct alert a;
+    int alerts = 0;
+    for (int i = 0; i < 60; i++) /* two hosts in turn */
+        alerts += see_arp(&d, 1, (uint8_t)(1 + i % 2), START + i, &a);
+    CHECK(alerts == 1);
+
+    alerts = 0;
+    for (int i = 0; i < 200; i++) /* a new MAC every time */
+        alerts += see_arp(&d, 2, (uint8_t)i, START + i, &a);
+    CHECK(alerts == 3);
+    detectors_free(&d);
+}
+
 static void test_arp_full_table(void)
 {
     struct detectors d = start(2);
@@ -516,6 +560,9 @@ int main(void)
     test_flood_counts_each_target_port();
     test_flood_full_table();
     test_arp_change();
+    test_arp_new_mac_during_cooldown();
+    test_arp_known_mac_held_after_cooldown();
+    test_arp_alerts_are_limited();
     test_arp_full_table();
     test_arp_probe_is_ignored();
     test_other_packets_are_ignored();

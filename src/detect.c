@@ -38,10 +38,17 @@ struct attempts {
     struct handshake items[];
 };
 
+/*
+ * The MAC addresses reported for one IP address since its cooldown began. The
+ * last one is what the user was told most recently. A MAC already listed is not
+ * reported again before the cooldown ends, and a new one is, until the list is
+ * full. That allows 3 alerts per address in one cooldown.
+ */
+#define ARP_LISTED_MACS 4
 struct arp_binding {
     struct cooldown cooldown;
-    bool known;
-    uint8_t mac[MAC_LEN];
+    size_t count;
+    uint8_t macs[ARP_LISTED_MACS][MAC_LEN];
 };
 
 /* Captures can contain timestamps that go backwards, so compare the distance
@@ -377,6 +384,15 @@ bool check_syn_flood(struct detectors *detectors, const struct packet *packet,
     }
 }
 
+static bool mac_is_listed(const struct arp_binding *binding,
+                          const uint8_t mac[MAC_LEN])
+{
+    for (size_t i = 0; i < binding->count; i++)
+        if (memcmp(binding->macs[i], mac, MAC_LEN) == 0)
+            return true;
+    return false;
+}
+
 bool check_arp_spoof(struct detectors *detectors, const struct packet *packet,
                      int64_t now, struct alert *alert)
 {
@@ -393,22 +409,34 @@ bool check_arp_spoof(struct detectors *detectors, const struct packet *packet,
     struct arp_binding *binding =
         table_find_or_add(detectors->arp_bindings, key);
 
-    bool changed = binding->known && memcmp(binding->mac, packet->arp_sender_mac,
-                                            MAC_LEN) != 0;
-    bool raise = changed && !in_cooldown(&binding->cooldown, now,
-                                         detectors->config.cooldown_us);
-    if (raise) {
-        *alert = (struct alert){
-            .type = ALERT_ARP_SPOOF,
-            .time_us = now,
-            .address = packet->arp_sender_ip,
-        };
-        memcpy(alert->old_mac, binding->mac, MAC_LEN);
-        memcpy(alert->new_mac, packet->arp_sender_mac, MAC_LEN);
-        start_cooldown(&binding->cooldown, now);
+    const uint8_t *mac = packet->arp_sender_mac;
+    if (binding->count == 0) {
+        memcpy(binding->macs[0], mac, MAC_LEN);
+        binding->count = 1;
+        return false;
     }
 
-    binding->known = true;
-    memcpy(binding->mac, packet->arp_sender_mac, MAC_LEN);
-    return raise;
+    uint8_t last[MAC_LEN];
+    memcpy(last, binding->macs[binding->count - 1], MAC_LEN);
+    if (in_cooldown(&binding->cooldown, now, detectors->config.cooldown_us)) {
+        if (binding->count == ARP_LISTED_MACS || mac_is_listed(binding, mac))
+            return false;
+    } else {
+        if (memcmp(last, mac, MAC_LEN) == 0)
+            return false;
+        /* Start a new list and a new cooldown. */
+        memcpy(binding->macs[0], last, MAC_LEN);
+        binding->count = 1;
+        start_cooldown(&binding->cooldown, now);
+    }
+    memcpy(binding->macs[binding->count++], mac, MAC_LEN);
+
+    *alert = (struct alert){
+        .type = ALERT_ARP_SPOOF,
+        .time_us = now,
+        .address = packet->arp_sender_ip,
+    };
+    memcpy(alert->old_mac, last, MAC_LEN);
+    memcpy(alert->new_mac, mac, MAC_LEN);
+    return true;
 }

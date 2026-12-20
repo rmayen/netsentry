@@ -144,7 +144,8 @@ python3 tests/make_captures.py build-fuzz/captures
   also forging the server's side: a SYN-ACK and the matching ACK, or a reset. A
   flood that resets each connection after the SYN-ACK is not reported either.
 - A scan that finds nearly every port open can be missed, since those handshakes
-  finish.
+  finish. In turn, a client that opens connections to 20 different ports at the
+  same moment is reported, because none of them has finished yet.
 - Scans slower than the window, scans spread over many sources, ACK scans, UDP
   scans and sweeps of one port over many hosts are not detected.
 - A flood spread over many ports of one host is not detected, because each port

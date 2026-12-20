@@ -5,8 +5,9 @@ libpcap, decodes them, and reports three kinds of suspicious traffic:
 
 - **TCP port scan**: one source probes many different ports in a short time.
 - **SYN flood**: one server address and port collects many handshakes that are
-  never finished.
-- **ARP spoofing**: an IP address starts answering from a different MAC address.
+  neither finished nor reset.
+- **ARP spoofing**: an IP address appears in ARP requests or replies with a
+  different MAC address.
 
 It decodes Ethernet, ARP, IPv4, the IPv6 base header, TCP, UDP and DNS queries.
 
@@ -54,10 +55,11 @@ $ ./build/netsentry -r build/captures/mixed.pcap --json
 {"type":"port_scan","time":"2026-01-01T00:00:30.190000Z","source":"192.0.2.66","ports":20,"window_seconds":10}
 {"type":"syn_flood","time":"2026-01-01T00:00:40.990000Z","target":"198.51.100.20","port":80,"unfinished_handshakes":100,"window_seconds":10}
 {"type":"arp_spoof","time":"2026-01-01T00:00:51.000000Z","ip":"192.0.2.1","old_mac":"02:00:00:00:00:01","new_mac":"02:00:00:00:00:66"}
-{"type":"summary","packets":2081,"tcp":2072,"udp":2,"arp":6,"dns_queries":1,"fragments":0,"truncated":0,"malformed":0,"unsupported":0,"alerts":3,"evictions":0}
+{"type":"summary","packets":2081,"tcp":2072,"udp":2,"arp":6,"dns_queries":1,"fragments":0,"truncated":0,"malformed":0,"unsupported":0,"dropped":null,"alerts":3,"evictions":0}
 ```
 
-`--dns` also prints each DNS query. `./build/netsentry --help` lists the flags
+`dropped` is the number of packets libpcap lost in a live capture. It is null for
+files, or if the system does not say. `--dns` also prints each DNS query. `./build/netsentry --help` lists the flags
 for thresholds, time windows, the alert cooldown and the table size.
 
 `-i INTERFACE` captures live and usually needs root. It shares all its code with
@@ -69,7 +71,7 @@ automated test.
 | 0 | finished, no alerts |
 | 1 | finished, at least one alert |
 | 2 | bad command line |
-| 3 | the capture could not be opened or read to the end, or output failed |
+| 3 | the capture could not be opened or read to the end, output failed, or there was not enough memory |
 
 ## Test
 
@@ -110,26 +112,44 @@ python3 tests/make_captures.py build-fuzz/captures
   truncated). Ethernet padding is therefore never read as data.
 - **Time comes from the packets**, so a capture gives the same result whenever it
   is read.
-- **A handshake counts as finished only if the client's ACK matches the server's
-  sequence number.** A sender using a fake address cannot know that number, so it
-  cannot hide a flood by sending ACKs too.
+- **A handshake counts as finished only if the client's ACK fits the server's
+  sequence number.** A sender using a fake address does not see that number, so
+  blind ACKs do not hide a flood. ACKs up to 65535 past it are accepted, in case
+  the capture missed the first one. Resets must also carry the right number.
+- **Ports whose handshake finishes do not count towards a scan**, so a client
+  using many real services is not reported. A connect scan also finishes
+  handshakes on open ports, but the closed ones still count. A port tried more
+  than once in the window keeps counting, because otherwise a scanner could erase
+  probes by connecting to the same ports of a server that helps it.
 - **Memory is fixed at startup.** Each detector has one table (4096 entries by
   default), and each entry holds at most as many items as the alert threshold.
   When a table is full, the least recently used entry is dropped. The summary
-  then shows a warning with the number of dropped entries.
-- **One alert per address per cooldown** (60 seconds), so that a long attack does
-  not flood the output.
+  then shows a warning with the number of dropped entries. The defaults need
+  about 20 MB. The highest thresholds (1000) with the largest table (16384) can
+  use about 1.3 GB.
+- **Alerts have a cooldown** (60 seconds) so that a long attack does not flood the
+  output. It applies to each scanning address, each flooded address and port, and
+  each IP address in ARP. A MAC address not yet reported for that IP is still
+  reported during the cooldown, up to 3 alerts in total.
 
 ## Limitations
 
 - An attacker who uses enough addresses can push entries out of a full table and
-  be missed. The warning tells you it happened, not who did it.
+  be missed. One host scanning many ports also fills the flood table, which has
+  an entry per address and port. The warning tells you it happened, not who did
+  it.
+- An attacker whose forged packets pass the capture point can hide a flood by
+  also forging the server's side: a SYN-ACK and the matching ACK, or a reset. A
+  flood that resets each connection after the SYN-ACK is not reported either.
+- A scan that finds nearly every port open can be missed, since those handshakes
+  finish.
 - Scans slower than the window, scans spread over many sources, ACK scans, UDP
   scans and sweeps of one port over many hosts are not detected.
 - A flood spread over many ports of one host is not detected, because each port
   is counted separately.
-- If the capture shows only one direction of the traffic, handshakes never look
-  finished, and a busy server can raise a false SYN flood alert.
+- If the capture shows only one direction of the traffic, or misses a SYN-ACK or
+  all later ACKs, handshakes never look finished. That can raise false SYN flood
+  and port scan alerts.
 - A legitimate MAC address change, such as a replaced router or a reused DHCP
   address, looks like ARP spoofing. An attack already running when the capture
   starts is not noticed until the address changes.

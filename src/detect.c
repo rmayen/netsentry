@@ -192,8 +192,9 @@ static void note_syn_ack(struct attempts *attempts, const struct ip_addr *peer,
 }
 
 /* Step 3, client to server. The ACK must confirm the server's sequence number,
- * which a sender with a spoofed address never sees. Without that check a flood
- * could hide itself by sending a blind ACK after each SYN. */
+ * which a sender with a spoofed address does not see. Without that check a flood
+ * could hide itself by sending a blind ACK after each SYN. It still can if the
+ * sender's own forged SYN-ACK also reaches the capture point. */
 static void note_ack(struct attempts *attempts, const struct ip_addr *peer,
                      const struct packet *packet)
 {

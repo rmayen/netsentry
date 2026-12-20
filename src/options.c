@@ -26,7 +26,9 @@ void print_usage(FILE *out)
           "  -h, --help         show this help\n"
           "\n"
           "exit status: 0 no alerts, 1 alerts raised, 2 bad usage,\n"
-          "             3 the capture or the output failed\n",
+          "             3 the capture or the output failed, or out of memory\n"
+          "\n"
+          "The highest thresholds with the largest table can use 1.3 GB.\n",
           out);
 }
 

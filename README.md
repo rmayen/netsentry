@@ -12,7 +12,7 @@ It decodes Ethernet, ARP, IPv4, the IPv6 base header, TCP, UDP and DNS queries.
 
 ## Build
 
-You need a C17 compiler, CMake 3.16 or later, libpcap and Python 3 (for the
+You need a C17 compiler, CMake 3.21 or later, libpcap and Python 3 (for the
 tests). On macOS, libpcap comes with the Xcode command line tools. On Ubuntu:
 
 ```

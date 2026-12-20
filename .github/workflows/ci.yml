@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+        sanitize: ["OFF", "ON"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - run: cmake -S . -B build -DNETSENTRY_SANITIZE=${{ matrix.sanitize }}
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build --output-on-failure
+
+  valgrind:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libpcap-dev valgrind
+      - run: cmake -S . -B build
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build --output-on-failure
+      - run: tests/valgrind.sh build
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libpcap-dev clang libclang-rt-18-dev
+      - run: cmake -S . -B build -DCMAKE_C_COMPILER=clang -DNETSENTRY_FUZZ=ON
+      - run: cmake --build build -j4
+      - run: python3 tests/make_captures.py build/captures
+      - run: build/fuzz_packet -max_total_time=60 -max_len=512 build/captures/corpus

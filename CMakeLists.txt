@@ -49,3 +49,14 @@ add_unit_test(test_packet)
 add_unit_test(test_dns)
 add_unit_test(test_table)
 add_unit_test(test_detect)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(CAPTURES ${CMAKE_BINARY_DIR}/captures)
+add_test(NAME make_captures
+  COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/make_captures.py
+          ${CAPTURES})
+add_test(NAME test_end_to_end
+  COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_end_to_end.py
+          $<TARGET_FILE:netsentry> ${CAPTURES})
+set_tests_properties(make_captures PROPERTIES FIXTURES_SETUP captures)
+set_tests_properties(test_end_to_end PROPERTIES FIXTURES_REQUIRED captures)

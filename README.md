@@ -59,12 +59,14 @@ $ ./build/netsentry -r build/captures/mixed.pcap --json
 ```
 
 `dropped` is the number of packets libpcap lost in a live capture. It is null for
-files, or if the system does not say. `--dns` also prints each DNS query. `./build/netsentry --help` lists the flags
+files, or if the system does not say.
+
+`--dns` also prints each DNS query. `./build/netsentry --help` lists the flags
 for thresholds, time windows, the alert cooldown and the table size.
 
 `-i INTERFACE` captures live and usually needs root. It shares all its code with
-file reading apart from opening the interface and handling Ctrl-C, but it has no
-automated test.
+file reading apart from opening the interface, handling Ctrl-C and counting
+dropped packets, but it has no automated test.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -158,8 +160,8 @@ python3 tests/make_captures.py build-fuzz/captures
   verified.
 - The table hash has no secret key, so an attacker could choose addresses that
   collide and make lookups slower. The table size limits how slow.
-- It has been tested only on generated captures, not on real network traffic, so
-  the default thresholds are starting points.
+- It has been tested only on generated traffic, not on a real network, so the
+  default thresholds are starting points.
 
 ## License
 
